@@ -277,11 +277,45 @@ async function closeIdleSessions(): Promise<void> {
     lastActive.delete(route)
     log(`closed idle session ${route} (no messages or work for ${cfg.idleCloseMin} min)`)
     const { chat_id, thread } = parseRoute(route)
-    if (chat_id) void tg('sendMessage', {
-      chat_id, disable_notification: true, ...(thread != null ? { message_thread_id: thread } : {}),
-      text: `💤 Сессия закрыта: ${fmtIdle(cfg.idleCloseMin, 'ru')} без сообщений и работы. Следующее сообщение в теме запустит её снова.`,
-    }).catch(err => log('notify failed:', String(err)))
+    if (chat_id) void noteIdleClose(route, chat_id, thread).catch(err => log('notify failed:', String(err)))
   }
+}
+
+// The "💤 closed" note goes at the end of the session's last text message in the topic
+// (remembered by the overlay in <topic dir>/.tg/last-text.json). Only when that message
+// can't be edited (no record, too long, deleted…) is the note posted as a new message.
+type LastText = { chat_id: string; thread: number | null; message_id: number; text: string; parse_mode?: 'MarkdownV2'; closed?: boolean }
+const MD2_SPECIAL = /[_*[\]()~`>#+\-=|{}.!\\]/g
+async function noteIdleClose(route: string, chat_id: string, thread: number | undefined): Promise<void> {
+  const note = `💤 Сессия закрыта: ${fmtIdle(cfg.idleCloseMin, 'ru')} без сообщений и работы. Следующее сообщение в теме запустит её снова.`
+  const dir = routes[route]?.dir
+  const file = dir ? join(dir, '.tg', 'last-text.json') : undefined
+  let last: LastText | undefined
+  try { if (file) last = JSON.parse(readFileSync(file, 'utf8')) as LastText } catch {}
+  if (last && last.chat_id === chat_id && (last.thread ?? undefined) === thread && last.message_id && typeof last.text === 'string') {
+    if (last.closed) return // that message already ends with the note: nothing was said since
+    const md = last.parse_mode === 'MarkdownV2'
+    const text = `${last.text}\n\n${md ? note.replace(MD2_SPECIAL, '\\$&') : note}`
+    if (text.length <= 4096) {
+      try {
+        await tg('editMessageText', {
+          chat_id, message_id: last.message_id, text,
+          ...(md ? { parse_mode: 'MarkdownV2' } : {}),
+        })
+        try {
+          writeFileSync(file! + '.tmp', JSON.stringify({ ...last, text, closed: true }) + '\n')
+          renameSync(file! + '.tmp', file!)
+        } catch {}
+        return
+      } catch (err) {
+        log(`idle note: cannot edit message ${last.message_id} in ${route} (${String(err)}) — sending a new one`)
+      }
+    }
+  }
+  await tg('sendMessage', {
+    chat_id, disable_notification: true, ...(thread != null ? { message_thread_id: thread } : {}),
+    text: note,
+  })
 }
 setInterval(() => { void closeIdleSessions().catch(err => log('idle check failed:', String(err))) }, Math.min(60_000, MINUTE_MS)).unref?.()
 

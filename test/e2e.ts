@@ -400,6 +400,14 @@ try {
   }, 20_000, 'idle sessions closed')
   check(afterIdle?.join() === ['-1001:20', 'dm'].join(), `idle topic sessions closed; the busy one and the DM session stay (${liveIdle.join(', ')} → ${afterIdle?.join(', ')})`)
   check(await replyTo(-1001, /💤 Сессия закрыта: 5 мин без сообщений/), 'the closed topic gets a quiet 💤 notice')
+  {
+    const all = await sent()
+    const lastEcho = all.filter(m => m.method === 'sendMessage' && Number(m.chat_id) === -1001 && m.message_thread_id == 40 && String(m.text).startsWith('echo[-1001:40]')).at(-1)
+    const edit = all.find(m => m.method === 'editMessageText' && m.message_id === lastEcho?.message_id && String(m.text).includes('💤 Сессия закрыта'))
+    check(lastEcho && edit && String(edit.text) === `${lastEcho.text}\n\n💤 Сессия закрыта: 5 мин без сообщений и работы. Следующее сообщение в теме запустит её снова.`,
+      `the 💤 note is appended to the topic's last text message (${lastEcho?.message_id}: ${JSON.stringify(edit?.text)})`)
+    check(!all.some(m => m.method === 'sendMessage' && m.message_thread_id == 40 && String(m.text).startsWith('💤')), 'no separate 💤 message in that topic')
+  }
   const tidle = tgt('idle', 'off')
   check(tidle.code === 0 && (await status())?.idleCloseMin === 0, `terminal: tgt idle off (${tidle.out.trim()})`)
 

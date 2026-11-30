@@ -192,6 +192,26 @@ function logHistory(entry: Record<string, unknown>): void {
   }
 }
 
+// The last text message this topic session sent into its topic. When the router
+// auto-closes the idle session (/idle) it appends the "💤 closed" note to that
+// message instead of posting a new one. Topic sessions only.
+type LastText = { chat_id: string; thread: number | null; message_id: number; text: string; parse_mode?: 'MarkdownV2'; closed?: boolean }
+const LAST_TEXT_FILE = TOPIC_DIR ? join(TOPIC_DIR, '.tg', 'last-text.json') : undefined
+function saveLastText(v: LastText): void {
+  if (!LAST_TEXT_FILE) return
+  try {
+    mkdirSync(join(TOPIC_DIR!, '.tg'), { recursive: true })
+    writeFileSync(LAST_TEXT_FILE + '.tmp', JSON.stringify(v) + '\n')
+    renameSync(LAST_TEXT_FILE + '.tmp', LAST_TEXT_FILE)
+  } catch (err) {
+    process.stderr.write(`telegram channel: last-text write failed: ${err}\n`)
+  }
+}
+function loadLastText(): LastText | undefined {
+  if (!LAST_TEXT_FILE) return undefined
+  try { return JSON.parse(readFileSync(LAST_TEXT_FILE, 'utf8')) as LastText } catch { return undefined }
+}
+
 type PendingEntry = {
   senderId: string
   chatId: string
@@ -917,6 +937,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
         if (chat_id === ROUTE_CHAT && thread === ROUTE_THREAD) {
           logHistory({ dir: 'out', message_ids: sentIds, text, ...(files.length ? { files } : {}) })
+          // the last text chunk is sentIds[chunks.length - 1] (files come after it)
+          if (chunks.length && text.trim()) {
+            saveLastText({
+              chat_id, thread: thread ?? null, message_id: sentIds[chunks.length - 1], text: chunks[chunks.length - 1],
+              ...(parseMode ? { parse_mode: parseMode } : {}),
+            })
+          }
         }
 
         const result =
@@ -980,6 +1007,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           ...(editParseMode ? [{ parse_mode: editParseMode }] : []),
         )
         const id = typeof edited === 'object' ? edited.message_id : args.message_id
+        // keep the remembered last message in step with its edits
+        const last = loadLastText()
+        if (last && last.chat_id === String(args.chat_id) && last.message_id === Number(args.message_id)) {
+          const { parse_mode: _p, closed: _c, ...rest } = last
+          saveLastText({ ...rest, text: args.text as string, ...(editParseMode ? { parse_mode: editParseMode } : {}) })
+        }
         return { content: [{ type: 'text', text: `edited (id: ${id})` }] }
       }
       case 'progress': {
